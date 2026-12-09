@@ -44,8 +44,14 @@ cleanup() { rm -rf "$TMPDIR_ARG"; }
 trap cleanup EXIT
 
 if [ -z "$VERSION" ]; then
-  VERSION="$(fetch - "https://api.github.com/repos/${REPO}/releases/latest" \
-    | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')"
+  # The GitHub "latest" release pointer can lag for a while right after a
+  # release is created (CDN/cache propagation), returning 404. Resolve the
+  # tag via the git refs API instead, which stays consistent, and pick the
+  # highest semver version.
+  VERSION="$(fetch - "https://api.github.com/repos/${REPO}/git/refs/tags" \
+    | sed -n 's/.*"ref": *"refs\/tags\/\(v[0-9][^"]*\)".*/\1/p' \
+    | sort -t. -k1,1V -k2,2n -k3,3n \
+    | tail -n 1)"
 fi
 if [ -z "$VERSION" ]; then
   echo "error: could not resolve latest release version for ${REPO}" >&2
@@ -57,8 +63,25 @@ BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 mkdir -p "${TMPDIR_ARG}/work" "${TMPDIR_ARG}/bin"
 cd "${TMPDIR_ARG}/work"
 
-fetch "${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
-fetch checksums.txt "${BASE_URL}/checksums.txt"
+fetch_checksums() { fetch checksums.txt "${BASE_URL}/checksums.txt"; }
+
+# Right after a release is created its assets can take a few seconds to
+# propagate (404 while the release page itself already exists). Retry briefly.
+if ! fetch "${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"; then
+  echo "note: ${ARCHIVE} not available yet; retrying for up to 60s" >&2
+  ok=""
+  for _ in $(seq 1 6); do
+    sleep 10
+    if fetch "${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"; then ok=1; break; fi
+  done
+  [ -n "$ok" ] || { echo "error: could not download ${BASE_URL}/${ARCHIVE}" >&2; exit 1; }
+fi
+if ! fetch_checksums; then
+  for _ in $(seq 1 6); do
+    sleep 10
+    if fetch_checksums; then break; fi
+  done
+fi
 
 awk -v file="${ARCHIVE}" '$2 == file { print }' checksums.txt | ${SHASUM} -c -
 
