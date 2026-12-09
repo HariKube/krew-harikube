@@ -17,6 +17,8 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
 
     steps:
       - name: Check out repository
@@ -62,8 +64,8 @@ jobs:
           fetch-depth: 1
           ref: ${{ steps.meta.outputs.target_commitish }}
 
-      - name: Run tests
-        run: go test ./...
+      - name: Run unit tests (e2e skipped)
+        run: HARIKUBE_E2E_SKIP=1 go test ./... -race -count=1
 
       - name: Build release archives
         shell: bash
@@ -142,3 +144,19 @@ jobs:
             For macOS, use `shasum -a 256` with the matching entry in `checksums.txt`.
           files: |
             dist/*
+
+  install-test:
+    name: Install test (${{ matrix.image }})
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['jetpackio/devbox:latest', 'ubuntu:24.04', 'debian:13']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate the published release installs via curl
+        env:
+          VERSION: ${{ needs.release.outputs.tag }}
+        run: make test-install INSTALL_TEST_IMAGE=${{ matrix.image }}

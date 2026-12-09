@@ -5,7 +5,11 @@ on:
     branches:
       - main
       - master
+    paths-ignore:
+      - '**.md'
   pull_request:
+    paths-ignore:
+      - '**.md'
 
 jobs:
   e2e:
