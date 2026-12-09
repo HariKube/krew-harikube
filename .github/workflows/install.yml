@@ -1,0 +1,19 @@
+name: install
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['jetpackio/devbox:latest', 'ubuntu:24.04', 'debian:13']
+    steps:
+      - uses: actions/checkout@v4
+      - name: "Validate install (${{ matrix.image }})"
+        run: make test-install INSTALL_TEST_IMAGE=${{ matrix.image }}

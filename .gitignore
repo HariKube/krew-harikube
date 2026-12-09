@@ -28,7 +28,11 @@ go.work.sum
 
 # env file
 .env
+.devbox/
 
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+graft/

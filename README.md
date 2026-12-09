@@ -34,21 +34,21 @@ kubectl harikube delete widgets sample -n demo
 Supported flags:
 
 - `-n`, `--namespace`
-- `-A`, `--all-namespaces` (cluster-scoped resources only)
+- `-A`, `--all-namespaces` (cluster-wide list; also works for namespaced resources)
 - `-l`, `--selector`
 - `--field-selector`
 - `-f`, `--filename`
-- `-o`, `--output` (`json` or `yaml`)
+- `-o`, `--output` (`json`, `yaml`, or `jsonpath={.items[0].spec.count}`)
 
 ## Install
 
 ### Download a release with curl
 
-Linux `amd64` example with GNU `sha256sum`:
+Linux `amd64` example with GNU `sha256sum` (resolves the latest release tag automatically; set `VERSION=vX.Y.Z` explicitly to pin):
 
 ```bash
-VERSION=v0.1.0
 REPO=HariKube/krew-harikube
+VERSION=${VERSION:-$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')}
 ARCHIVE=kubectl-harikube_linux_amd64.tar.gz
 curl -fsSL -o "${ARCHIVE}" \
   "https://github.com/${REPO}/releases/download/${VERSION}/${ARCHIVE}"
@@ -58,6 +58,8 @@ awk -v file="${ARCHIVE}" '$2 == file { print }' checksums.txt | sha256sum -c -
 tar -xzf "${ARCHIVE}"
 install -m 0755 ./kubectl-harikube ~/.local/bin/kubectl-harikube
 ```
+
+Then `kubectl harikube --help` should print the plugin usage.
 
 Release assets are published for:
 

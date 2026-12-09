@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -137,17 +138,22 @@ func TestBuildResourcePath(t *testing.T) {
 	}
 }
 
-func TestBuildResourcePathAllNamespacesError(t *testing.T) {
+func TestBuildResourcePathAllNamespaces(t *testing.T) {
 	t.Parallel()
 
-	_, err := buildResourcePath(resourceRef{
+	path, err := buildResourcePath(resourceRef{
 		Group:      "example.com",
 		Version:    "v1",
 		Resource:   "widgets",
 		Namespaced: true,
-	}, "", true, "", "", "", false)
-	if !errors.Is(err, errUsage) {
-		t.Fatalf("expected usage error, got %v", err)
+	}, "demo", true, "", "", "", false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	want := "/apis/example.com/v1/widgets"
+	if path != want {
+		t.Fatalf("got %q, want %q", path, want)
 	}
 }
 
@@ -167,6 +173,91 @@ metadata:
 
 	if manifest.APIVersion != "example.com/v1" || manifest.Kind != "Widget" || manifest.Metadata.Name != "sample" || manifest.Metadata.Namespace != "demo" {
 		t.Fatalf("unexpected manifest: %#v", manifest)
+	}
+}
+
+func TestRenderOutputJSONPath(t *testing.T) {
+	t.Parallel()
+
+	listPayload := []byte(`{"apiVersion":"example.com/v1","kind":"WidgetList","items":[{"metadata":{"name":"sample"},"spec":{"count":3,"labels":["a","b"],"config":{"replicas":2}}}]}`)
+
+	tests := []struct {
+		name        string
+		data        []byte
+		format      string
+		want        string
+		wantErrPart string
+	}{
+		{
+			name:   "nested field with array index",
+			data:   listPayload,
+			format: "jsonpath={.items[0].spec.count}",
+			want:   "3",
+		},
+		{
+			name:   "scalar string field",
+			data:   listPayload,
+			format: "jsonpath={.items[0].metadata.name}",
+			want:   "sample",
+		},
+		{
+			name:   "nested array index",
+			data:   listPayload,
+			format: "jsonpath={.items[0].spec.labels[1]}",
+			want:   "b",
+		},
+		{
+			name:   "literal text mixed with template",
+			data:   listPayload,
+			format: "jsonpath=count={.items[0].spec.count}",
+			want:   "count=3",
+		},
+		{
+			name:        "missing key error mentions segment",
+			data:        listPayload,
+			format:      "jsonpath={.items[0].spec.missing}",
+			wantErrPart: "missing",
+		},
+		{
+			name:        "out of range index error",
+			data:        listPayload,
+			format:      "jsonpath={.items[7].spec.count}",
+			wantErrPart: "index",
+		},
+		{
+			name:   "object value rendered as compact JSON",
+			data:   listPayload,
+			format: "jsonpath={.items[0].spec.config}",
+			want:   `{"replicas":2}`,
+		},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var buf bytes.Buffer
+			err := renderOutput(tt.data, tt.format, &buf)
+			if tt.wantErrPart != "" {
+				if err == nil {
+					t.Fatalf("expected error containing %q, got nil", tt.wantErrPart)
+				}
+				if !strings.Contains(err.Error(), tt.wantErrPart) {
+					t.Fatalf("expected error containing %q, got %v", tt.wantErrPart, err)
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			got := strings.TrimRight(buf.String(), "\n")
+			if got != tt.want {
+				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 

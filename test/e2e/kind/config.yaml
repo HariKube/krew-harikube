@@ -1,0 +1,27 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+featureGates:
+  "CustomResourceFieldSelectors": true
+  "WatchList": true
+  "WatchListClient": true
+nodes:
+- role: control-plane
+  # kind build node-image v1.36.2 --image=mhmxs/node:v1.36.2
+  image: mhmxs/node:v1.36.2
+  kubeadmConfigPatches:
+  - |
+    kind: InitConfiguration
+    patches:
+      directory: /etc/kubernetes/patches
+  - |
+    kind: ClusterConfiguration
+    apiServer:
+        extraArgs:
+          etcd-servers: "http://172.17.0.1:23691"
+          watch-cache: "false"
+          storage-media-type: "application/json"
+  extraMounts:
+    # hostPath is relative to the current working directory (repo root) when make runs kind
+    - hostPath: test/e2e/kind/kubeadm
+      containerPath: /etc/kubernetes/patches
+      readOnly: true

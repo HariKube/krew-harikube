@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -486,7 +487,137 @@ func renderOutput(data []byte, format string, stdout io.Writer) error {
 		_, err = stdout.Write(yml)
 		return err
 	default:
-		return fmt.Errorf("%w: unsupported output format %q", errUsage, format)
+		template := ""
+		switch {
+		case strings.HasPrefix(format, "jsonpath="):
+			template = strings.TrimPrefix(format, "jsonpath=")
+		case strings.HasPrefix(format, "{"):
+			template = format
+		default:
+			return fmt.Errorf("%w: unsupported output format %q", errUsage, format)
+		}
+		rendered, err := applyJSONPathTemplate(data, template)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(stdout, rendered)
+		return err
+	}
+}
+
+func applyJSONPathTemplate(data []byte, template string) (string, error) {
+	var decoded any
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return "", fmt.Errorf("failed to decode JSON response: %w", err)
+	}
+
+	var out strings.Builder
+	for i := 0; i < len(template); {
+		if template[i] != '{' {
+			next := strings.IndexByte(template[i:], '{')
+			if next < 0 {
+				out.WriteString(template[i:])
+				break
+			}
+			out.WriteString(template[i : i+next])
+			i += next
+			continue
+		}
+
+		end := strings.IndexByte(template[i:], '}')
+		if end < 0 {
+			return "", fmt.Errorf("%w: unterminated '{' in jsonpath template", errUsage)
+		}
+		expr := template[i+1 : i+end]
+		value, err := evalJSONPathExpression(decoded, expr)
+		if err != nil {
+			return "", err
+		}
+		text, err := renderJSONPathValue(value)
+		if err != nil {
+			return "", err
+		}
+		out.WriteString(text)
+		i += end + 1
+	}
+
+	return out.String(), nil
+}
+
+func evalJSONPathExpression(doc any, expr string) (any, error) {
+	expr = strings.TrimSpace(expr)
+	if expr == "" {
+		return nil, fmt.Errorf("%w: empty jsonpath expression", errUsage)
+	}
+
+	current := doc
+	for i := 0; i < len(expr); {
+		switch expr[i] {
+		case '.':
+			i++
+			start := i
+			for i < len(expr) && expr[i] != '.' && expr[i] != '[' {
+				i++
+			}
+			key := expr[start:i]
+			if key == "" {
+				return nil, fmt.Errorf("%w: empty field name in jsonpath expression %q", errUsage, expr)
+			}
+			object, ok := current.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("jsonpath: cannot access field %q on non-object value", key)
+			}
+			value, ok := object[key]
+			if !ok {
+				return nil, fmt.Errorf("jsonpath: key %q not found", key)
+			}
+			current = value
+		case '[':
+			i++
+			start := i
+			for i < len(expr) && expr[i] != ']' {
+				i++
+			}
+			if i >= len(expr) {
+				return nil, fmt.Errorf("%w: unterminated '[' in jsonpath expression %q", errUsage, expr)
+			}
+			index, err := strconv.Atoi(expr[start:i])
+			if err != nil {
+				return nil, fmt.Errorf("%w: invalid array index %q in jsonpath expression", errUsage, expr[start:i])
+			}
+			i++
+			array, ok := current.([]any)
+			if !ok {
+				return nil, fmt.Errorf("jsonpath: cannot index [%d] into non-array value", index)
+			}
+			if index < 0 || index >= len(array) {
+				return nil, fmt.Errorf("jsonpath: array index %d out of range (length %d)", index, len(array))
+			}
+			current = array[index]
+		default:
+			return nil, fmt.Errorf("%w: unexpected character %q in jsonpath expression %q", errUsage, expr[i], expr)
+		}
+	}
+
+	return current, nil
+}
+
+func renderJSONPathValue(value any) (string, error) {
+	switch typed := value.(type) {
+	case nil:
+		return "null", nil
+	case string:
+		return typed, nil
+	case bool:
+		return strconv.FormatBool(typed), nil
+	case float64:
+		return strconv.FormatFloat(typed, 'f', -1, 64), nil
+	default:
+		encoded, err := json.Marshal(typed)
+		if err != nil {
+			return "", fmt.Errorf("failed to encode jsonpath value: %w", err)
+		}
+		return string(encoded), nil
 	}
 }
 
@@ -668,10 +799,7 @@ func parseManifestMeta(data []byte) (manifestMeta, error) {
 
 func buildResourcePath(resource resourceRef, namespace string, allNamespaces bool, name, selector, fieldSelector string, watch bool) (string, error) {
 	base := "/apis/" + resource.Group + "/" + resource.Version
-	if resource.Namespaced {
-		if allNamespaces {
-			return "", fmt.Errorf("%w: all-namespaces is not supported for namespaced aggregation resources", errUsage)
-		}
+	if resource.Namespaced && !allNamespaces {
 		if namespace == "" {
 			return "", fmt.Errorf("%w: namespace is required for namespaced resource %q", errUsage, resource.Resource)
 		}
@@ -711,11 +839,17 @@ func usage() string {
 
 Supported flags:
   -n, --namespace
-  -A, --all-namespaces
+  -A, --all-namespaces (list across all namespaces; omits the namespace path segment)
   -l, --selector
       --field-selector
   -f, --filename
-  -o, --output (json|yaml)
+  -o, --output (json|yaml|jsonpath=<template>)
+
+Output formats:
+  json              raw JSON response (default)
+  yaml              response re-encoded as YAML
+  jsonpath=...      kubectl-style template, e.g. -o jsonpath={.items[0].metadata.name};
+                    supports .field and [N] segments mixed with literal text
 
 Supported verbs:
   get     -> GET aggregation endpoint
